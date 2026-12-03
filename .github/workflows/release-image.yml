@@ -11,6 +11,8 @@ on:
 permissions:
   contents: read
   packages: write
+  id-token: write # keyless signing of the build provenance
+  attestations: write # store the provenance attestation
 
 concurrency:
   group: tail-image-${{ inputs.tag }}
@@ -33,6 +35,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          # The attestation names this workflow at the ref it ran on, so the run itself must be on the release tag.
+          if [ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]; then
+            echo "Start this run on the release tag: gh workflow run release-image.yml --ref $RELEASE_TAG -f tag=$RELEASE_TAG"; exit 1
+          fi
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > /tmp/tail-release.json
           jq -e '.draft == false and .published_at != null' /tmp/tail-release.json
           test "$(git rev-list -n 1 "$RELEASE_TAG")" = "$(git rev-parse HEAD)"
@@ -50,6 +56,7 @@ jobs:
           python3 scripts/image-smoke.py "$IMAGE_REPOSITORY:$RELEASE_TAG"
           docker image inspect "$IMAGE_REPOSITORY:$RELEASE_TAG" --format '{{.Id}} {{json .Config.Labels}}'
       - name: Publish tested image
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -61,3 +68,16 @@ jobs:
           fi
           docker push "$IMAGE_REPOSITORY:$RELEASE_TAG"
           docker image inspect "$IMAGE_REPOSITORY:$RELEASE_TAG" --format '{{json .RepoDigests}}'
+          digest=$(docker image inspect "$IMAGE_REPOSITORY:$RELEASE_TAG" --format '{{range .RepoDigests}}{{println .}}{{end}}' |
+            sed -n "s|^$IMAGE_REPOSITORY@||p" | head -n 1)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "No registry digest for $IMAGE_REPOSITORY:$RELEASE_TAG"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      # Stored with the repository, not pushed to the registry. Verify with:
+      #   gh attestation verify oci://ghcr.io/phala-network/pig-tail@<digest> -R Phala-Network/pig-tail \
+      #     --deny-self-hosted-runners
+      - name: Attest the published image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE_REPOSITORY }}
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: false
