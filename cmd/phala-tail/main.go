@@ -16,7 +16,7 @@ import (
 	"github.com/Phala-Network/pig-tail/internal/runtime/attestation"
 )
 
-var version = "v0.1.6"
+var version = "v0.1.7"
 
 // The guest agent serializes quote generation, which takes about one second
 // per quote as observed on TDX GPU CVMs. Info also produces a quote. Each
